@@ -1,0 +1,68 @@
+*treefx.txt*  Call-graph navigation over a tfx index
+
+==============================================================================
+INTRODUCTION                                                          *treefx*
+
+treefx.nvim searches symbols and jumps to definitions, callers, callees,
+usages, allocations and implementations. It shells out to the `treefx` CLI,
+which asks a running tfx index server. The server watches your repositories and
+re-indexes saved files, so results follow your edits (save the buffer first).
+A large repository is indexed in the background: queries cover what is
+indexed so far, and the file you open is indexed first.
+
+Requires Neovim 0.10+, the `treefx` binary and a tracked repository
+(`treefx track <path>` or |:TreefxTrack|). telescope.nvim is optional.
+
+SETUP                                                           *treefx-setup*
+>lua
+    require("treefx").setup({
+      bin = "treefx",
+      web_url = "http://127.0.0.1:7480",
+      open_cmd = "edit",     -- or "split", "vsplit", "tabedit"
+      depth = 1,             -- caller / callee depth
+      picker = "auto",       -- "auto" | "telescope" | "select"
+      keymaps = false,       -- true, or a prefix such as "<leader>t" (default: backslash)
+    })
+<
+COMMANDS                                                     *treefx-commands*
+
+:TreefxSearch [query]     Search symbols by name and jump to the choice. With
+                          telescope and no query, results update as you type.
+:TreefxDefinition         Jump to the definition of the symbol under the
+                          cursor; also into the language's SDK sources when
+                          `treefx sdk` is set (core:thread, std::fs).
+:TreefxDocs               Documentation of the symbol under the cursor from the
+                          language server (`treefx lsp on`), in a float.
+:TreefxGo                 Like F12 in VS Code: on a use, jump to the definition;
+                          on the definition, list its usages.
+:TreefxCallers[!]         Callers of the symbol under the cursor.
+:TreefxCalls[!]           What the symbol under the cursor calls.
+:TreefxUsages[!]          Every reference to it.
+:TreefxAllocs[!]          Where a type is instantiated.
+:TreefxImpls[!]           Implementations of an interface.
+                          With [!] the results go to the quickfix list.
+:TreefxGraph              Open the call graph for the current line in the
+                          browser (needs `treefx serve`).
+:TreefxTui                Open the treefx TUI in a terminal split.
+:TreefxTrack [path]       Track a repository (default: cwd).
+:TreefxEnrich             Ask the language server about this file's "?" and
+                          unbound references (switch it on first with
+                          `treefx lsp on <language>`).
+
+A "?" in front of a result marks a reference that may point to another
+definition. The kind and path columns use |hl-Comment| (groups `TreefxKind`,
+`TreefxPath`), the "?" uses `TreefxAmbiguous`; link them elsewhere to
+change the colours.
+
+KEYMAPS                                                       *treefx-keymaps*
+
+With `keymaps = true` (prefix `\`, so `\s`, `\d`, ...): s search, d
+definition, f definition-or-usages (like F12 in VS Code), c callers, o calls,
+u usages, a allocations, i implementations, g graph. Give a string instead of
+`true` to use another prefix.
+
+HEALTH                                                         *treefx-health*
+
+Run `:checkhealth treefx`.
+
+ vim:tw=78:ts=8:ft=help:norl:

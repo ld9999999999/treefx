@@ -1,0 +1,5 @@
+{
+  "name": "treefx",
+  "version": "0.1.0",
+  "description": "Call-graph navigation over a tfx index for C#, C, Odin, and Rust"
+}
