@@ -155,6 +155,7 @@ fn main() -> Result<()> {
                 return Err(anyhow!("--lsp: unknown language {l:?} (csharp, rust, c, odin)"));
             }
         }
+        let listener = serve::bind(addr)?;
         let dir = data_dir.clone().unwrap_or_else(default_cache);
         let eng = engine::Engine::new(engine::EngineOpts {
             workers: *workers,
@@ -171,7 +172,7 @@ fn main() -> Result<()> {
             eng.track(engine::RepoCfg { id: String::new(), root: t.clone(), submodules: vec![], all_submodules: false, excludes: vec![], lsp: Default::default(), sdk: None })?;
         }
         eng.start();
-        return serve::serve(eng, addr, 8);
+        return serve::serve_bound(listener, eng, addr, 8);
     }
     let mut scope = query::Scope::default();
     scope.tests = cli.tests;

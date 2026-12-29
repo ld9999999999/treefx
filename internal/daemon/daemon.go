@@ -72,6 +72,17 @@ func Ensure(ctx context.Context, c *tfx.Client, bin string, progress func(string
 	if err := os.MkdirAll(filepath.Dir(LogPath()), 0o755); err != nil {
 		return err
 	}
+	// Serialise startup across concurrent treefx processes so only one spawns tfx.
+	lockPath := filepath.Join(filepath.Dir(LogPath()), "daemon.lock")
+	lockFile, err := os.OpenFile(lockPath, os.O_CREATE|os.O_RDWR, 0o600)
+	if err == nil {
+		defer lockFile.Close()
+		_ = syscall.Flock(int(lockFile.Fd()), syscall.LOCK_EX)
+		defer syscall.Flock(int(lockFile.Fd()), syscall.LOCK_UN)
+	}
+	if c.Reachable(ctx) {
+		return nil
+	}
 	log, err := os.OpenFile(LogPath(), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
 	if err != nil {
 		return err
@@ -84,7 +95,8 @@ func Ensure(ctx context.Context, c *tfx.Client, bin string, progress func(string
 	if err := cmd.Start(); err != nil {
 		return fmt.Errorf("starting tfx: %w", err)
 	}
-	go func() { _ = cmd.Wait() }()
+	exited := make(chan error, 1)
+	go func() { exited <- cmd.Wait() }()
 	progress("started tfx server (log: " + LogPath() + ")")
 	deadline := time.Now().Add(15 * time.Second)
 	for time.Now().Before(deadline) {
@@ -92,6 +104,11 @@ func Ensure(ctx context.Context, c *tfx.Client, bin string, progress func(string
 			return nil
 		}
 		select {
+		case err := <-exited:
+			if c.Reachable(ctx) {
+				return nil
+			}
+			return fmt.Errorf("tfx server exited early (%v); see %s", err, LogPath())
 		case <-ctx.Done():
 			return ctx.Err()
 		case <-time.After(100 * time.Millisecond):

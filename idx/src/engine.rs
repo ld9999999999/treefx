@@ -158,9 +158,15 @@ impl Engine {
             lsp: Default::default(),
         });
         if let Ok(s) = std::fs::read_to_string(&e.opts.config_path) {
-            let cfgs: Vec<RepoCfg> = serde_json::from_str(&s).unwrap_or_default();
-            for c in cfgs {
-                e.add_repo(c, false)?;
+            match serde_json::from_str::<Vec<RepoCfg>>(&s) {
+                Ok(cfgs) => {
+                    for c in cfgs {
+                        if let Err(err) = e.add_repo(c.clone(), false) {
+                            eprintln!("tfx: skipping {} ({}): {err}", c.id, c.root.display());
+                        }
+                    }
+                }
+                Err(err) => eprintln!("tfx: {}: {err}", e.opts.config_path.display()),
             }
         }
         Ok(e)

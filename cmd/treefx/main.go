@@ -33,7 +33,7 @@ Usage: treefx <command> [flags] [args]
 
 Servers and UI
   serve [paths...]        run the API + web UI (starts the tfx index server if needed;
-                          paths are tracked first)
+                          paths are tracked first; --addr, --https, --password)
   tui                     terminal UI
   mcp [paths...]          MCP server on stdin/stdout, so an agent can query the index
                           (paths are tracked first; see README "Agents")
@@ -185,6 +185,10 @@ func cmdServe(ctx context.Context, args []string) error {
 	fs := flag.NewFlagSet("serve", flag.ContinueOnError)
 	c.bind(fs)
 	addr := fs.String("addr", envOr("TREEFX_ADDR", "127.0.0.1:7480"), "listen address for the treefx server")
+	https := fs.Bool("https", false, "serve over HTTPS (generates and caches a self-signed certificate unless --tls-cert and --tls-key are set)")
+	tlsCert := fs.String("tls-cert", "", "path to TLS certificate PEM file (implies --https)")
+	tlsKey := fs.String("tls-key", "", "path to TLS private key PEM file (implies --https)")
+	password := fs.String("password", envOr("TREEFX_PASSWORD", ""), "require this password to view the web UI and API (HTTP Basic Auth; $TREEFX_PASSWORD)")
 	var subs, excl multi
 	fs.Var(&subs, "submodule", "also index this git submodule of the paths given (repeatable)")
 	all := fs.Bool("all-submodules", false, "also index every submodule")
@@ -224,7 +228,12 @@ func cmdServe(ctx context.Context, args []string) error {
 		}
 		st.Set(server.PhaseReady, "")
 	}()
-	return server.Run(ctx, svc, *addr, st)
+	return server.RunWithOptions(ctx, svc, *addr, st, server.Options{
+		HTTPS:    *https,
+		CertFile: *tlsCert,
+		KeyFile:  *tlsKey,
+		Password: *password,
+	})
 }
 
 // multi is a repeatable string flag.

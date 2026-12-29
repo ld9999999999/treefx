@@ -541,8 +541,16 @@ fn handle(eng: &Arc<Engine>, method: &str, path: &str, p: &Params) -> Res {
     }
 }
 
+pub fn bind(addr: &str) -> anyhow::Result<Arc<tiny_http::Server>> {
+    let server = tiny_http::Server::http(addr).map_err(|e| anyhow::anyhow!("listen {addr}: {e}"))?;
+    Ok(Arc::new(server))
+}
+
 pub fn serve(eng: Arc<Engine>, addr: &str, threads: usize) -> anyhow::Result<()> {
-    let server = Arc::new(tiny_http::Server::http(addr).map_err(|e| anyhow::anyhow!("listen {addr}: {e}"))?);
+    serve_bound(bind(addr)?, eng, addr, threads)
+}
+
+pub fn serve_bound(server: Arc<tiny_http::Server>, eng: Arc<Engine>, addr: &str, threads: usize) -> anyhow::Result<()> {
     eprintln!("tfx: listening on http://{addr}");
     let mut hs = Vec::new();
     for _ in 0..threads {

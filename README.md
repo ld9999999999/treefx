@@ -33,7 +33,14 @@ make tfx        # -> bin/tfx      (Rust; needs cargo and a C compiler, about a m
 ```sh
 bin/treefx serve ~/code/app ~/code/lib    # starts tfx if needed, tracks both repos, serves the UI
 # -> http://127.0.0.1:7480
+
+# Serve over HTTPS on the LAN with a password (generates & caches a self-signed cert in ~/.cache/tfx/tls)
+bin/treefx serve --addr 0.0.0.0:7480 --https --password 'secret'
+# Or bring your own certificate / pass password via env:
+TREEFX_PASSWORD='secret' bin/treefx serve --addr :7480 --tls-cert cert.pem --tls-key key.pem
 ```
+
+When `--password` (or `$TREEFX_PASSWORD`) is set, the web UI and `/api/*` endpoints require HTTP Basic Auth (any username, with that password). Pass `--https` (or `--tls-cert` and `--tls-key`) so credentials and source code are encrypted on the wire.
 
 `serve` listens at once. `tfx serve` is started detached (log: `~/.cache/tfx/server.log`) and shared with later `treefx` commands; indexing runs in the background, so a banner shows how many files are left and queries already work for what is indexed. Opening a file moves it, its directory and what it imports to the front of the queue. `GET /api/status` reports startup (`starting`, `tracking`, `ready`, `error`); `GET /api/repos` reports per-repository progress.
 

@@ -3,6 +3,9 @@ package server
 
 import (
 	"context"
+	"crypto/sha256"
+	"crypto/subtle"
+	"crypto/tls"
 	"embed"
 	"encoding/json"
 	"errors"
@@ -22,6 +25,14 @@ import (
 //go:embed web
 var webFS embed.FS
 
+// Options configures TLS and remote authentication for the web server.
+type Options struct {
+	HTTPS    bool
+	CertFile string
+	KeyFile  string
+	Password string
+}
+
 // Server wires HTTP routes to the core service.
 type Server struct {
 	svc    *core.Service
@@ -31,6 +42,11 @@ type Server struct {
 
 // Handler builds the HTTP handler (API under /api, UI at /).
 func Handler(svc *core.Service, st *Status) http.Handler {
+	return HandlerWithOptions(svc, st, Options{})
+}
+
+// HandlerWithOptions builds the HTTP handler with optional password protection.
+func HandlerWithOptions(svc *core.Service, st *Status, opts Options) http.Handler {
 	s := &Server{svc: svc, tfx: svc.T, status: st}
 	mux := http.NewServeMux()
 	mux.HandleFunc("/api/health", s.health)
@@ -55,20 +71,47 @@ func Handler(svc *core.Service, st *Status) http.Handler {
 		panic(err)
 	}
 	mux.Handle("/", http.FileServer(http.FS(sub)))
-	return guard(mux)
+	return guard(mux, opts.Password)
 }
 
-// guard blocks cross-origin browser requests: the API reads source files, so a
-// random web page must not be able to call it through a loopback address.
-func guard(next http.Handler) http.Handler {
+// guard blocks cross-origin browser requests and enforces optional password auth.
+func guard(next http.Handler, password string) http.Handler {
+	var wantHash [32]byte
+	hasPassword := password != ""
+	if hasPassword {
+		wantHash = sha256.Sum256([]byte(password))
+	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if o := r.Header.Get("Origin"); o != "" && !strings.HasSuffix(o, "://"+r.Host) {
+		scheme := "http"
+		if r.TLS != nil {
+			scheme = "https"
+		}
+		if o := r.Header.Get("Origin"); o != "" && o != scheme+"://"+r.Host {
 			http.Error(w, "cross-origin request refused", http.StatusForbidden)
 			return
 		}
 		if site := r.Header.Get("Sec-Fetch-Site"); site == "cross-site" {
-			http.Error(w, "cross-site request refused", http.StatusForbidden)
-			return
+			// Allow top-level GET/HEAD navigations to the UI (e.g. opening a LAN
+			// link or proceeding past a self-signed cert warning), while blocking
+			// cross-site API calls, iframes, subresources, and state-changing requests.
+			dest := r.Header.Get("Sec-Fetch-Dest")
+			isTopNav := (r.Method == http.MethodGet || r.Method == http.MethodHead) &&
+				r.Header.Get("Sec-Fetch-Mode") == "navigate" &&
+				(dest == "" || dest == "document") &&
+				!strings.HasPrefix(r.URL.Path, "/api/")
+			if !isTopNav {
+				http.Error(w, "cross-site request refused", http.StatusForbidden)
+				return
+			}
+		}
+		if hasPassword {
+			_, pass, ok := r.BasicAuth()
+			gotHash := sha256.Sum256([]byte(pass))
+			if !ok || subtle.ConstantTimeCompare(gotHash[:], wantHash[:]) != 1 {
+				w.Header().Set("WWW-Authenticate", `Basic realm="treefx"`)
+				http.Error(w, "authentication required", http.StatusUnauthorized)
+				return
+			}
 		}
 		w.Header().Set("Cache-Control", "no-cache")
 		// ?tests=1 includes test code; ?os=windows reads generic code as that platform.
@@ -82,22 +125,65 @@ func guard(next http.Handler) http.Handler {
 
 // Run serves until ctx ends.
 func Run(ctx context.Context, svc *core.Service, addr string, st *Status) error {
+	return RunWithOptions(ctx, svc, addr, st, Options{})
+}
+
+// RunWithOptions serves over HTTP or HTTPS until ctx ends.
+func RunWithOptions(ctx context.Context, svc *core.Service, addr string, st *Status, opts Options) error {
+	useTLS := opts.HTTPS || opts.CertFile != "" || opts.KeyFile != ""
+	var tlsCfg *tls.Config
+	var fingerprint string
+	if useTLS {
+		cert, fp, err := loadOrCreateTLS(addr, opts)
+		if err != nil {
+			return err
+		}
+		fingerprint = fp
+		tlsCfg = &tls.Config{
+			Certificates: []tls.Certificate{cert},
+			MinVersion:   tls.VersionTLS12,
+		}
+	}
 	ln, err := net.Listen("tcp", addr)
 	if err != nil {
 		return err
 	}
 	if host, _, _ := net.SplitHostPort(addr); host != "127.0.0.1" && host != "localhost" && host != "::1" {
-		log.Printf("warning: treefx listens on %s and has no authentication; it serves repository source", addr)
+		if opts.Password == "" {
+			log.Printf("warning: treefx listens on %s without a password (--password); it serves repository source", addr)
+		}
+		if !useTLS {
+			log.Printf("warning: treefx listens on %s over plain HTTP; pass --https for TLS on a LAN", addr)
+		}
 	}
-	srv := &http.Server{Handler: Handler(svc, st), ReadHeaderTimeout: 10 * time.Second}
+	srv := &http.Server{
+		Handler:           HandlerWithOptions(svc, st, opts),
+		TLSConfig:         tlsCfg,
+		ReadHeaderTimeout: 10 * time.Second,
+	}
 	go func() {
 		<-ctx.Done()
 		sc, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 		defer cancel()
 		_ = srv.Shutdown(sc)
 	}()
-	fmt.Printf("treefx listening on http://%s\n", ln.Addr())
-	if err := srv.Serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) {
+	scheme := "http"
+	if useTLS {
+		scheme = "https"
+	}
+	fmt.Printf("treefx listening on %s://%s\n", scheme, ln.Addr())
+	for _, u := range lanURLs(scheme, ln.Addr()) {
+		fmt.Printf("  LAN: %s\n", u)
+	}
+	if fingerprint != "" {
+		fmt.Printf("  TLS SHA-256: %s\n", fingerprint)
+	}
+	if useTLS {
+		err = srv.ServeTLS(ln, "", "")
+	} else {
+		err = srv.Serve(ln)
+	}
+	if err != nil && !errors.Is(err, http.ErrServerClosed) {
 		return err
 	}
 	return nil

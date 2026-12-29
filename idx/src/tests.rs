@@ -898,3 +898,62 @@ fn csharp_binding_follows_switch_expressions_patterns_and_nested_tuples() {
     assert_eq!(other, want, "Other callers");
     let _ = std::fs::remove_dir_all(&root);
 }
+
+#[test]
+fn engine_skips_missing_repo_in_config_and_keeps_others() {
+    let valid = tmp("eng-valid");
+    write(&valid, "a.odin", "package a\nhello :: proc() {}\n");
+    let missing = tmp("eng-missing");
+    let _ = std::fs::remove_dir_all(&missing);
+    let cache = tmp("eng-cache");
+    std::fs::create_dir_all(&cache).unwrap();
+    let cfg = serde_json::json!([
+        {"id": "missing", "root": missing, "submodules": [], "all_submodules": false, "excludes": [], "lsp": {}, "sdk": null},
+        {"id": "valid", "root": valid, "submodules": [], "all_submodules": false, "excludes": [], "lsp": {}, "sdk": null}
+    ]);
+    std::fs::write(cache.join("repos.json"), cfg.to_string()).unwrap();
+
+    let eng = engine::Engine::new(engine::EngineOpts {
+        workers: 1,
+        budget_bytes: 1 << 20,
+        max_file_bytes: 1 << 20,
+        rescan_every: std::time::Duration::from_secs(60),
+        cache_dir: cache.clone(),
+        config_path: cache.join("repos.json"),
+        watch: false,
+        lsp_langs: vec![],
+        lsp_mem_mb: 0,
+    })
+    .expect("engine should skip missing repo instead of failing startup");
+
+    let repos = eng.repos();
+    assert_eq!(repos.len(), 1);
+    assert_eq!(repos[0].cfg.id, "valid");
+
+    let _ = std::fs::remove_dir_all(&valid);
+    let _ = std::fs::remove_dir_all(&cache);
+}
+
+#[test]
+fn concurrent_open_rw_waits_instead_of_failing_database_is_locked() {
+    let cache = tmp("rw-lock");
+    let dbp = cache.join("test.db");
+    let c1 = db::open_rw(&dbp).unwrap();
+    c1.execute_batch("BEGIN IMMEDIATE; INSERT INTO names(name) VALUES('alpha');").unwrap();
+
+    let dbp2 = dbp.clone();
+    let h = std::thread::spawn(move || {
+        let c2 = db::open_rw(&dbp2)?;
+        c2.execute("INSERT INTO names(name) VALUES('beta')", [])?;
+        Ok::<(), anyhow::Error>(())
+    });
+
+    std::thread::sleep(std::time::Duration::from_millis(150));
+    c1.execute_batch("COMMIT;").unwrap();
+    h.join().unwrap().expect("concurrent open_rw + write should wait on busy_timeout");
+
+    let c3 = db::open_ro(&dbp).unwrap();
+    let n: i64 = c3.query_row("SELECT COUNT(*) FROM names", [], |r| r.get(0)).unwrap();
+    assert_eq!(n, 2);
+    let _ = std::fs::remove_dir_all(&cache);
+}

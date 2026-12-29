@@ -46,11 +46,22 @@ pub fn open_rw(path: &Path) -> Result<Connection> {
         std::fs::create_dir_all(d)?;
     }
     let c = Connection::open(path)?;
+    // Set busy_timeout first so PRAGMA journal_mode=WAL and schema checks wait
+    // instead of failing immediately with SQLITE_BUSY.
+    c.busy_timeout(std::time::Duration::from_millis(10_000))?;
+    let mode: String = c.query_row("PRAGMA journal_mode", [], |r| r.get(0)).unwrap_or_default();
+    if !mode.eq_ignore_ascii_case("wal") {
+        c.execute_batch("PRAGMA journal_mode=WAL;")?;
+    }
     c.execute_batch(
-        "PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; PRAGMA cache_size=-32768;
-         PRAGMA temp_store=FILE; PRAGMA mmap_size=0; PRAGMA wal_autocheckpoint=4000; PRAGMA busy_timeout=10000;",
+        "PRAGMA synchronous=NORMAL; PRAGMA cache_size=-32768;
+         PRAGMA temp_store=FILE; PRAGMA mmap_size=0; PRAGMA wal_autocheckpoint=4000;",
     )?;
-    c.execute_batch(SCHEMA)?;
+    let has_schema: bool =
+        c.query_row("SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='files')", [], |r| r.get(0)).unwrap_or(false);
+    if !has_schema {
+        c.execute_batch(SCHEMA)?;
+    }
     // Databases written by older versions gain the new columns in place; the
     // extract version then makes the next scan index every file again.
     for (table, col, def) in [
@@ -73,6 +84,7 @@ pub fn open_rw(path: &Path) -> Result<Connection> {
 
 pub fn open_ro(path: &Path) -> Result<Connection> {
     let c = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+    c.busy_timeout(std::time::Duration::from_millis(10_000))?;
     c.execute_batch("PRAGMA cache_size=-32768; PRAGMA mmap_size=0; PRAGMA query_only=1;")?;
     Ok(c)
 }
